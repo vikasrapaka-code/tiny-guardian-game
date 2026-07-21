@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Tiny Guardian</title>
+<style>
+  :root {
+    --bg: #0b0f1a;
+    --core: #38bdf8;
+    --guardian: #34d399;
+    --enemy: #f87171;
+    --text: #e5e7eb;
+    --accent: #fbbf24;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    background: radial-gradient(circle at 50% 20%, #131a2b 0%, var(--bg) 70%);
+    font-family: 'Segoe UI', system-ui, sans-serif;
+    color: var(--text);
+    overflow: hidden;
+  }
+  h1 {
+    margin: 8px 0 4px;
+    font-size: 1.6rem;
+    letter-spacing: 1px;
+    text-shadow: 0 0 12px var(--guardian);
+  }
+  #subtitle {
+    margin: 0 0 12px;
+    font-size: 0.85rem;
+    color: #94a3b8;
+    text-align: center;
+  }
+  #game-wrap {
+    position: relative;
+    border-radius: 16px;
+    padding: 3px;
+    background: linear-gradient(135deg, var(--guardian), var(--core));
+    box-shadow: 0 0 30px rgba(52, 211, 153, 0.25);
+  }
+  canvas {
+    display: block;
+    background: #0d1220;
+    border-radius: 14px;
+    touch-action: none;
+    cursor: none;
+  }
+  #hud {
+    display: flex;
+    justify-content: space-between;
+    width: 100%;
+    max-width: 480px;
+    margin-top: 10px;
+    font-size: 0.95rem;
+  }
+  #hud span { color: var(--accent); font-weight: 600; }
+  #overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    background: rgba(11, 15, 26, 0.88);
+    border-radius: 14px;
+    text-align: center;
+    padding: 20px;
+    gap: 10px;
+  }
+  #overlay.hidden { display: none; }
+  #overlay h2 { margin: 0; color: var(--enemy); }
+  #overlay p { margin: 0; color: #cbd5e1; max-width: 320px; font-size: 0.9rem; line-height: 1.4; }
+  button {
+    margin-top: 6px;
+    padding: 10px 22px;
+    font-size: 1rem;
+    font-weight: 600;
+    border: none;
+    border-radius: 8px;
+    background: var(--guardian);
+    color: #06281c;
+    cursor: pointer;
+    transition: transform 0.15s ease;
+  }
+  button:hover { transform: scale(1.05); }
+  footer {
+    margin-top: 14px;
+    font-size: 0.75rem;
+    color: #64748b;
+  }
+  footer a { color: #94a3b8; }
+</style>
+</head>
+<body>
+  <h1>🛡️ Tiny Guardian</h1>
+  <p id="subtitle">Move to shield the core. Don't let the red shards through.</p>
+
+  <div id="game-wrap">
+    <canvas id="game" width="480" height="480"></canvas>
+    <div id="overlay">
+      <h2 id="overlay-title">Tiny Guardian</h2>
+      <p id="overlay-text">
+        Move your mouse (or drag on mobile) to orbit the core and deflect
+        incoming shards. Missed shards cost a life. Survive as long as you can!
+      </p>
+      <button id="start-btn">Start</button>
+    </div>
+  </div>
+
+  <div id="hud">
+    <div>Score: <span id="score">0</span></div>
+    <div>Lives: <span id="lives">3</span></div>
+    <div>Wave: <span id="wave">1</span></div>
+  </div>
+
+  <footer>Built with LangChain-free vanilla JS 🎮 · No dependencies</footer>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  const cx = W / 2, cy = H / 2;
+
+  const scoreEl = document.getElementById('score');
+  const livesEl = document.getElementById('lives');
+  const waveEl = document.getElementById('wave');
+  const overlay = document.getElementById('overlay');
+  const overlayTitle = document.getElementById('overlay-title');
+  const overlayText = document.getElementById('overlay-text');
+  const startBtn = document.getElementById('start-btn');
+
+  const CORE_RADIUS = 22;
+  const GUARDIAN_RADIUS = 60;
+  const GUARDIAN_ARC = Math.PI / 2.6; // width of shield arc
+
+  let state = 'menu'; // 'menu' | 'playing' | 'gameover'
+  let guardianAngle = 0;
+  let score = 0;
+  let lives = 3;
+  let wave = 1;
+  let shards = [];
+  let spawnTimer = 0;
+  let spawnInterval = 70;
+  let frame = 0;
+  let coreHitFlash = 0;
+
+  function resetGame() {
+    score = 0;
+    lives = 3;
+    wave = 1;
+    shards = [];
+    spawnTimer = 0;
+    spawnInterval = 70;
+    frame = 0;
+    coreHitFlash = 0;
+    updateHud();
+  }
+
+  function updateHud() {
+    scoreEl.textContent = score;
+    livesEl.textContent = lives;
+    waveEl.textContent = wave;
+  }
+
+  function angleFromPoint(x, y) {
+    return Math.atan2(y - cy, x - cx);
+  }
+
+  function setGuardianFromEvent(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    guardianAngle = angleFromPoint(x, y);
+  }
+
+  canvas.addEventListener('mousemove', (e) => {
+    if (state === 'playing') setGuardianFromEvent(e.clientX, e.clientY);
+  });
+  canvas.addEventListener('touchmove', (e) => {
+    if (state === 'playing' && e.touches.length) {
+      setGuardianFromEvent(e.touches[0].clientX, e.touches[0].clientY);
+      e.preventDefault();
+    }
+  }, { passive: false });
+
+  function spawnShard() {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = 1.1 + Math.min(wave * 0.12, 2.2) + Math.random() * 0.4;
+    const dist = Math.max(W, H) * 0.62;
+    shards.push({
+      x: cx + Math.cos(angle) * dist,
+      y: cy + Math.sin(angle) * dist,
+      angle: angle + Math.PI, // pointing toward core
+      speed,
+      radius: 7 + Math.random() * 4,
+      alive: true,
+    });
+  }
+
+  function normalizeAngleDiff(a, b) {
+    let diff = a - b;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    return diff;
+  }
+
+  function update() {
+    frame++;
+    spawnTimer++;
+    if (spawnTimer >= spawnInterval) {
+      spawnTimer = 0;
+      spawnShard();
+    }
+    // difficulty ramp
+    if (frame % 600 === 0) {
+      wave++;
+      spawnInterval = Math.max(24, spawnInterval - 6);
+      updateHud();
+    }
+
+    for (const s of shards) {
+      if (!s.alive) continue;
+      s.x += Math.cos(s.angle) * s.speed;
+      s.y += Math.sin(s.angle) * s.speed;
+
+      const dx = s.x - cx, dy = s.y - cy;
+      const dist = Math.hypot(dx, dy);
+
+      // check guardian deflection zone
+      if (dist <= GUARDIAN_RADIUS + s.radius && dist > CORE_RADIUS) {
+        const shardAngle = Math.atan2(dy, dx);
+        const diff = Math.abs(normalizeAngleDiff(shardAngle, guardianAngle));
+        if (diff <= GUARDIAN_ARC / 2) {
+          // deflected!
+          s.alive = false;
+          score += 10;
+          updateHud();
+          continue;
+        }
+      }
+
+      // check core hit
+      if (dist <= CORE_RADIUS + s.radius) {
+        s.alive = false;
+        lives--;
+        coreHitFlash = 14;
+        updateHud();
+        if (lives <= 0) {
+          endGame();
+        }
+      }
+    }
+    shards = shards.filter(s => s.alive && s.x > -50 && s.x < W + 50 && s.y > -50 && s.y < H + 50);
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, W, H);
+
+    // background subtle grid glow
+    ctx.save();
+    ctx.globalAlpha = 0.05;
+    ctx.strokeStyle = '#38bdf8';
+    for (let r = 60; r < 260; r += 60) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // core
+    const flash = coreHitFlash > 0 ? Math.min(1, coreHitFlash / 14) : 0;
+    ctx.beginPath();
+    ctx.arc(cx, cy, CORE_RADIUS, 0, Math.PI * 2);
+    ctx.fillStyle = flash > 0 ? `rgba(248,113,113,${0.5 + flash * 0.5})` : '#38bdf8';
+    ctx.shadowColor = flash > 0 ? '#f87171' : '#38bdf8';
+    ctx.shadowBlur = 20;
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    if (coreHitFlash > 0) coreHitFlash--;
+
+    // guardian arc
+    ctx.beginPath();
+    ctx.strokeStyle = '#34d399';
+    ctx.lineWidth = 10;
+    ctx.shadowColor = '#34d399';
+    ctx.shadowBlur = 14;
+    ctx.arc(cx, cy, GUARDIAN_RADIUS, guardianAngle - GUARDIAN_ARC / 2, guardianAngle + GUARDIAN_ARC / 2);
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+
+    // shards
+    for (const s of shards) {
+      ctx.beginPath();
+      ctx.fillStyle = '#f87171';
+      ctx.shadowColor = '#f87171';
+      ctx.shadowBlur = 8;
+      ctx.arc(s.x, s.y, s.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+    }
+  }
+
+  function loop() {
+    if (state === 'playing') {
+      update();
+    }
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  function startGame() {
+    resetGame();
+    state = 'playing';
+    overlay.classList.add('hidden');
+  }
+
+  function endGame() {
+    state = 'gameover';
+    overlayTitle.textContent = 'Core breached!';
+    overlayText.textContent = `You survived to wave ${wave} with a score of ${score}. Try to beat it!`;
+    startBtn.textContent = 'Play again';
+    overlay.classList.remove('hidden');
+  }
+
+  startBtn.addEventListener('click', startGame);
+
+  updateHud();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
